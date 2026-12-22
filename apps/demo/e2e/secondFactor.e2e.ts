@@ -8,6 +8,7 @@
 
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
+import { McpToolSource } from '@tensorpass/aiconnect';
 import { DEMO_TOTP_SECRET, totpCode, totpMatches } from '../server/approval/totp.ts';
 import { playGateway, signedIn, SITE_KEY } from './playedGateway.ts';
 import type { PlayedAnswer, PlayedCall, PlayedRequest } from './playedGateway.ts';
@@ -83,6 +84,39 @@ test('a refund runs once the visitor types the authenticator code, and a wrong c
   await expect(declined).toContainText('Refund an order Declined');
   await expect(declined.locator('.aic-approval-note')).toHaveText('That code is not right.');
   expect(model.toolResult('r2')).toMatch(/the visitor declined this action, so it did not run/);
+});
+
+test('one refund approval works only for its visitor and order, and only once across two requests', async ({
+  request,
+}) => {
+  const call = refund('r1', 7);
+  const verified = await request.post('/api/approval/verify', {
+    data: { call, code: totpCode(DEMO_TOTP_SECRET, Date.now()) },
+  });
+  expect(verified.ok()).toBe(true);
+  const { token } = await verified.json() as { token: string };
+  const url = new URL('/api/shop-actions', verified.url());
+  // The Node client needs the demo visitor's cookie that a browser would send with each call.
+  const { cookies } = await request.storageState();
+  const visitor = cookies.find((cookie) => cookie.name === 'demo-visitor')!;
+  const shop = new McpToolSource(url, 'bookshop', {
+    fetch: (address, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set('cookie', `${visitor.name}=${visitor.value}`);
+      return fetch(address, { ...init, headers });
+    },
+  });
+  const other = new McpToolSource(url, 'bookshop');
+  const options = { approvalToken: token };
+  expect(await other.callTool(call.name, call.arguments, options)).toMatch(/^Tool error: .*visitor$/);
+  expect(await shop.callTool(call.name, { order: 8 }, options)).toMatch(/^Tool error: .*arguments$/);
+
+  // Neither refusal spends the approval. Either matching request can win, but both must not succeed.
+  const submit = () => shop.callTool(call.name, call.arguments, options);
+  const results = await Promise.all([submit(), submit()]);
+  expect(results).toEqual(expect.arrayContaining([
+    'Order 7 is refunded.', expect.stringMatching(/^Tool error: .*replayed$/),
+  ]));
 });
 
 test('a passkey from Chrome\'s virtual authenticator registers, then confirms a refund', async ({ page, context }) => {
