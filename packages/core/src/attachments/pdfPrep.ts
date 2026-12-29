@@ -1,10 +1,11 @@
 // A PDF for a model that does not read PDFs: pdf.js reads it in the page, its text goes as a text file
 // under the PDF's name, and each page without text, such as a scan, goes as an image when the model reads
-// images, as does a scan with a line of text over it. pdf.js loads only when such a PDF is sent (pdfModule.ts).
+// images, as does a scan with a line of text over it. pdf.js loads only when such a PDF is sent, or an encrypted one
+// is attached (pdfModule.ts).
 
 import { encodeBase64Text } from '../chatContent.ts';
 import type { ContentPart, ImagePart } from '../types.ts';
-import { blobDataUrl, encodedImage, IMAGE_LONG_SIDE } from './imagePrep.ts';
+import { blobDataUrl, encodedImage, IMAGE_LONG_SIDE, UnreadableFileError } from './imagePrep.ts';
 import { loadPdfJs } from './pdfModule.ts';
 
 // The pages read from one PDF, and the scanned pages sent as images.
@@ -27,6 +28,30 @@ type PdfPage = Awaited<ReturnType<PdfDocument['getPage']>>;
 async function loadPdf(bytes: ArrayBuffer): Promise<PdfLoading> {
   const pdfjs = await loadPdfJs();
   return pdfjs.getDocument({ data: new Uint8Array(bytes) });
+}
+
+// An encrypted PDF names its encryption in clear, whether it needs a password or opens without one and only limits
+// what its reader may do, such as print.
+const ENCRYPTION_KEY = '/Encrypt';
+
+// Refuses a PDF that needs a password, which no model could read. pdf.js, which tells it from an encrypted PDF that
+// opens without one, loads for an encrypted PDF alone. Any other failure leaves the file to the question it is sent
+// with, as for a PDF that is not encrypted.
+export async function refuseLockedPdf(file: File): Promise<void> {
+  const bytes = await file.arrayBuffer();
+  if (!new TextDecoder('latin1').decode(bytes).includes(ENCRYPTION_KEY)) {
+    return;
+  }
+  const loading = await loadPdf(bytes).catch(() => null);
+  try {
+    await loading?.promise;
+  } catch (error) {
+    if (error instanceof Error && error.name === 'PasswordException') {
+      throw Object.assign(new UnreadableFileError(file.name), { cause: error });
+    }
+  } finally {
+    await loading?.destroy();
+  }
 }
 
 async function pageText(page: PdfPage): Promise<string> {
