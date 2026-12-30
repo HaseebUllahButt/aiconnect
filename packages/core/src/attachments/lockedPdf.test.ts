@@ -34,7 +34,7 @@ class PageFileReader {
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL?.endsWith('/pdfPrep.ts') && specifier === './pdfModule.ts') {
-      const module = 'export const { loadPdfJs } = globalThis.lockedPdfTest;';
+      const module = 'export const { loadPdfJs, loadPdfData } = globalThis.lockedPdfTest;';
       return { url: `data:text/javascript,${encodeURIComponent(module)}`, shortCircuit: true };
     }
     return nextResolve(specifier, context);
